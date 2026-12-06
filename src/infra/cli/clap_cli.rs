@@ -294,6 +294,8 @@ enum Route {
     Invocation(Vec<String>),
     /// Top-level parse tree: help only, plus clap usage errors.
     Static(Vec<String>),
+    /// Reserved top-level command group with no functionality yet.
+    Reserved,
 }
 
 /// Routes the CLI arguments by the first positional argument (exact string
@@ -302,6 +304,7 @@ enum Route {
 /// - `api` followed by a management verb → `Management`;
 /// - `api` otherwise (`--help`, unknown verbs, bare) → `Static` (group help
 ///   or a clap usage error);
+/// - `config` in any form → `Reserved` (reported before any model load);
 /// - any other non-flag first positional → `Invocation` (this also covers the
 ///   root word `install`: there is no top-level install, so it fails as a
 ///   not-found model load whose hint points at `clining api install`);
@@ -312,6 +315,7 @@ fn dispatch(argv: &[String]) -> Route {
             Route::Management(argv.to_vec())
         }
         Some("api") => Route::Static(argv.to_vec()),
+        Some("config") => Route::Reserved,
         Some(first) if !first.starts_with('-') => Route::Invocation(argv.to_vec()),
         _ => Route::Static(argv.to_vec()),
     }
@@ -335,7 +339,17 @@ impl CliApp {
             Route::Management(args) => self.run_install(&args),
             Route::Invocation(args) => self.run_invoke(&args),
             Route::Static(args) => self.run_static(&args),
+            Route::Reserved => self.run_reserved(),
         }
+    }
+
+    /// Reports the reserved `config` group. It has no functionality yet, but
+    /// the keyword is frozen so an installed API can never shadow it.
+    fn run_reserved(&self) -> ExitCode {
+        eprintln!(
+            "error: the 'config' command group is reserved for future CLI preferences and is not available yet"
+        );
+        ExitCode::FAILURE
     }
 
     /// Runs the `api install` subcommand, which parses the spec and persists
@@ -1332,6 +1346,17 @@ mod tests {
         ] {
             let args: Vec<String> = statics.iter().map(|s| String::from(*s)).collect();
             assert!(matches!(dispatch(&args), Route::Static(_)), "{statics:?}");
+        }
+        // `config` is reserved for future CLI preferences and must never reach
+        // the dynamic invocation tree, whatever follows it.
+        for reserved in [
+            vec!["clining", "config"],
+            vec!["clining", "config", "--help"],
+            vec!["clining", "config", "frobnicate"],
+            vec!["clining", "config", "--unknown-flag"],
+        ] {
+            let args: Vec<String> = reserved.iter().map(|s| String::from(*s)).collect();
+            assert!(matches!(dispatch(&args), Route::Reserved), "{reserved:?}");
         }
         // The root word `install` is an ordinary (absent) API name now: it
         // routes to the invocation tree and fails as not-found with the
