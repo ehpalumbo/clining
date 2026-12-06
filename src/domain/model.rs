@@ -271,6 +271,18 @@ impl HttpMethod {
     }
 }
 
+/// Top-level command words owned by the CLI. Install names may not shadow
+/// them (exact match), so dispatch on the first positional stays unambiguous.
+pub const RESERVED_COMMAND_NAMES: &[&str] = &["api", "config"];
+
+/// Returns the reserved command word matching `name` exactly, if any.
+pub fn reserved_command_name(name: &str) -> Option<&'static str> {
+    RESERVED_COMMAND_NAMES
+        .iter()
+        .copied()
+        .find(|reserved| *reserved == name)
+}
+
 /// Validates an install name: non-empty and safe to use as a file name.
 pub fn validate_name(name: &str) -> Result<(), DomainError> {
     if name.is_empty() {
@@ -291,10 +303,15 @@ pub fn validate_name(name: &str) -> Result<(), DomainError> {
             reason: "name must not be '.' or '..'".to_owned(),
         });
     }
-    if name == "api" {
+    if reserved_command_name(name).is_some() {
+        let names = RESERVED_COMMAND_NAMES
+            .iter()
+            .map(|name| format!("'{name}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
         return Err(DomainError::InvalidName {
             name: name.to_owned(),
-            reason: "name must not be the reserved command group name 'api'".to_owned(),
+            reason: format!("name must not be a reserved command name: {names}"),
         });
     }
     Ok(())
@@ -325,14 +342,26 @@ mod tests {
     }
 
     #[test]
-    fn rejects_the_reserved_api_group_name() {
-        let err = validate_name("api").unwrap_err();
-        assert!(matches!(err, DomainError::InvalidName { .. }), "{err}");
-        assert!(
-            err.to_string()
-                .contains("reserved command group name 'api'"),
-            "{err}"
-        );
+    fn rejects_reserved_command_names() {
+        for name in ["api", "config"] {
+            let err = validate_name(name).unwrap_err();
+            assert!(matches!(err, DomainError::InvalidName { .. }), "{err}");
+            assert!(
+                err.to_string()
+                    .contains("must not be a reserved command name: 'api', 'config'"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn reserved_command_name_matches_exactly() {
+        for name in RESERVED_COMMAND_NAMES {
+            assert_eq!(reserved_command_name(name), Some(*name), "{name}");
+        }
+        for name in ["configs", "apix", "API", "Config", ""] {
+            assert_eq!(reserved_command_name(name), None, "{name}");
+        }
     }
 
     #[test]

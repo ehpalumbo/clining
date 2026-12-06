@@ -144,30 +144,88 @@ fn spec_source_not_found_is_descriptive() {
 }
 
 #[test]
-fn reserved_name_api_is_rejected_without_persisting() {
+fn reserved_command_names_are_rejected_without_persisting() {
     let dir = temp_dir("reserved-name");
     let spec = dir.join("spec.json");
     fs::write(&spec, common::fixture_spec()).unwrap();
 
-    let out = run_cli(
-        &dir,
-        &["api", "install", "api", spec.to_str().unwrap()],
-        None,
+    for name in ["api", "config"] {
+        let out = run_cli(
+            &dir,
+            &["api", "install", name, spec.to_str().unwrap()],
+            None,
+        );
+        assert!(!out.status.success(), "{name}");
+        assert_eq!(out.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let error_lines = stderr
+            .lines()
+            .filter(|line| line.starts_with("error:"))
+            .count();
+        assert_eq!(error_lines, 1, "{name}: {stderr}");
+        assert!(
+            stderr.contains("must not be a reserved command name: 'api', 'config'"),
+            "{name}: {stderr}"
+        );
+        assert!(out.stdout.is_empty(), "{name}: {:?}", out.stdout);
+        assert!(
+            !dir.join(format!("{name}.json")).exists(),
+            "{name}: nothing must be persisted"
+        );
+    }
+}
+
+#[test]
+fn config_group_is_reserved() {
+    let dir = temp_dir("config-reserved");
+
+    for args in [
+        vec!["config"],
+        vec!["config", "--help"],
+        vec!["config", "frobnicate"],
+        vec!["config", "--unknown-flag"],
+    ] {
+        let out = run_cli(&dir, &args, None);
+        assert!(!out.status.success(), "{args:?}");
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let error_lines = stderr
+            .lines()
+            .filter(|line| line.starts_with("error:"))
+            .count();
+        assert_eq!(error_lines, 1, "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("reserved for future CLI preferences"),
+            "{args:?}: {stderr}"
+        );
+        assert!(stderr.contains("'config'"), "{args:?}: {stderr}");
+        assert!(out.stdout.is_empty(), "{args:?}: {:?}", out.stdout);
+    }
+}
+
+#[test]
+fn config_never_loads_a_stored_model() {
+    let dir = temp_dir("config-stored-model");
+    let installed = install(&dir, "pets", None);
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
     );
+    // Forge a model named `config`, as if installed before the reservation.
+    let model = fs::read_to_string(dir.join("pets.json")).unwrap();
+    let model = model.replacen("\"name\":\"pets\"", "\"name\":\"config\"", 1);
+    fs::write(dir.join("config.json"), model).unwrap();
+
+    let out = run_cli(&dir, &["config", "--help"], None);
     assert!(!out.status.success());
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    let error_lines = stderr
-        .lines()
-        .filter(|line| line.starts_with("error:"))
-        .count();
-    assert_eq!(error_lines, 1, "{stderr}");
     assert!(
-        stderr.contains("reserved command group name 'api'"),
+        stderr.contains("reserved for future CLI preferences"),
         "{stderr}"
     );
     assert!(out.stdout.is_empty(), "{:?}", out.stdout);
-    assert!(!dir.join("api.json").exists(), "nothing must be persisted");
 }
 
 #[test]

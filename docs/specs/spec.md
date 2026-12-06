@@ -51,7 +51,7 @@ Platform target: **Linux and Windows (x86_64)**, implemented in **Rust**, organi
 - FR-2.4 Duplicate command names within a group are disambiguated with numeric suffixes (`-2`, `-3`, …).
 - FR-2.5 Parameter CLI names are **kebab-cased** for the command line (e.g. `petStatus` → `--pet-status`); the original name is retained in the model so path/query substitution stays correct.
 - FR-2.6 The stored model captures base URL, groups, commands, HTTP method, path template, path/query parameters (original name, CLI name, required flag, and value schema where the spec provides one), the request body spec (content type, required flag, typed schema, and — for `multipart/form-data` — captured part metadata: name, inferred kind, required/repeated flags, and declared `encoding` content type), and response specs (status code, content type, typed schema).
-- FR-2.7 The install name must not be the reserved static command keyword `api` (exact match); `API`, `apix`, and `api-2` remain valid names.
+- FR-2.7 The install name must not be a reserved command keyword: `api` or `config` (exact match); `API`, `apix`, `api-2`, and `configs` remain valid names. `config` is reserved for future CLI preferences, so no API can shadow it; `clining config [...]` reports the reserved group and exits non-zero instead of invoking an API.
 
 ### FR-3 Invocation
 
@@ -119,6 +119,7 @@ All errors go to stderr as a one-line `error: <message>`; all failure paths exit
 - JSON Schema validation of request bodies and parameter values (presence-only).
 - Streaming large uploads or requests without buffering (the whole file is read into memory; tracked as issue #4).
 - Persistent non-Bearer authentication and credential management. Ad-hoc custom headers via `-H` are supported, but header files (`-H @file`), environment-provided headers, install-time headers, API/group header inheritance, and a `--config` file are not.
+- CLI preference commands behind the reserved `clining config` group (default headers, global behavior settings, and config files). The keyword is reserved by FR-2.7, but the functionality is deferred.
 - Auth beyond Bearer tokens via env var or token file (no API keys, OAuth flows, etc.). A caller-supplied `Authorization` header can override the generated Bearer header per invocation, but it is not persisted.
 - OpenAPI 3.1 and 2.0 (Swagger) support.
 - Async/concurrent execution.
