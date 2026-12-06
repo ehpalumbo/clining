@@ -27,7 +27,7 @@ clining is small today, but its two halves — learning an API versus invoking e
 The innermost layer, written in pure Rust with no external dependencies. It owns:
 
 - **Entities** — `ApiModel` (including optional `AuthConfig` token reference), `ApiOperationGroup`, `ApiOperation`, `Param`, `HttpMethod`, `BodySpec`, plus request/response value types. Plain data with serde derives for persistence. Runtime-only `ApiInvocationRequest` carries parsed `CustomHeader`s but is never serialized.
-- **Rules** — pure functions for command naming (operationId kebab-casing, method+path fallback, collision disambiguation), kebab-casing of parameter CLI names, and custom-header parsing/validation (`CustomHeader::parse`, including the framing/hop-by-hop denylist).
+- **Rules** — pure functions for install-name validation (ASCII letters, digits, `-`, `_`, no leading `-`, and the reserved-word check), command naming (operationId kebab-casing, method+path fallback, collision disambiguation), kebab-casing of parameter CLI names, and custom-header parsing/validation (`CustomHeader::parse`, including the framing/hop-by-hop denylist).
 - **Errors** — the domain error vocabulary (not found, invalid stored model, invalid spec, parameter/body/header errors, auth errors, network, I/O).
 
 ### Application (services)

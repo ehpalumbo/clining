@@ -98,7 +98,9 @@ fn install_command() -> Command {
             Arg::new("name")
                 .value_name("name")
                 .required(true)
-                .help("Name under which to store the API model."),
+                .help(
+                    "Name under which to store the API model (ASCII letters, digits, '-' or '_'; no leading '-').",
+                ),
         )
         .arg(
             Arg::new("spec_source")

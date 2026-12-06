@@ -70,10 +70,6 @@ impl ApiStore for JsonFileStore {
             let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
                 continue;
             };
-            // A control character would break the one-name-per-line output.
-            if name.chars().any(char::is_control) {
-                continue;
-            }
             names.push(name.to_owned());
         }
         Ok(names)

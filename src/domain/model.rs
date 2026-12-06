@@ -283,7 +283,11 @@ pub fn reserved_command_name(name: &str) -> Option<&'static str> {
         .find(|reserved| *reserved == name)
 }
 
-/// Validates an install name: non-empty and safe to use as a file name.
+/// Validates an install name: non-empty, file/path safe, and not reserved.
+///
+/// Only ASCII letters, digits, `-`, and `_` are allowed, and the name must not
+/// start with `-`. The narrow charset keeps the name safe as a `<name>.json`
+/// file stem and as a top-level command word on every target platform.
 pub fn validate_name(name: &str) -> Result<(), DomainError> {
     if name.is_empty() {
         return Err(DomainError::InvalidName {
@@ -291,16 +295,23 @@ pub fn validate_name(name: &str) -> Result<(), DomainError> {
             reason: "name must not be empty".to_owned(),
         });
     }
-    if name.contains('/') || name.contains('\\') {
+    // A leading '-' would make the first positional look like a flag, so the
+    // installed API could never be invoked.
+    if name.starts_with('-') {
         return Err(DomainError::InvalidName {
             name: name.to_owned(),
-            reason: "name must not contain path separators".to_owned(),
+            reason: "name must not start with '-'".to_owned(),
         });
     }
-    if name == "." || name == ".." {
+    if let Some(bad) = name
+        .chars()
+        .find(|c| !(c.is_ascii_alphanumeric() || *c == '-' || *c == '_'))
+    {
         return Err(DomainError::InvalidName {
             name: name.to_owned(),
-            reason: "name must not be '.' or '..'".to_owned(),
+            reason: format!(
+                "name must contain only ASCII letters, digits, '-' and '_' (found {bad:?})"
+            ),
         });
     }
     if reserved_command_name(name).is_some() {
@@ -322,7 +333,7 @@ mod tests {
 
     #[test]
     fn accepts_ordinary_names() {
-        for name in ["pets", "apix", "api-2", "API", "a.b"] {
+        for name in ["pets", "apix", "api-2", "API", "my_api", "Pets2"] {
             assert!(validate_name(name).is_ok(), "{name}");
         }
     }
@@ -334,10 +345,45 @@ mod tests {
     }
 
     #[test]
-    fn rejects_path_separators_and_dot_directories() {
-        for name in ["a/b", "a\\b", ".", ".."] {
+    fn rejects_names_that_look_like_flags() {
+        for name in ["-pets", "--pets", "-"] {
             let err = validate_name(name).unwrap_err();
-            assert!(matches!(err, DomainError::InvalidName { .. }), "{err}");
+            assert!(
+                matches!(err, DomainError::InvalidName { .. }),
+                "{name:?}: {err}"
+            );
+            assert!(
+                err.to_string().contains("must not start with '-'"),
+                "{name:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_characters_unsafe_for_files_and_commands() {
+        for name in [
+            "a/b",
+            "a\\b",
+            ".",
+            "..",
+            "a.b",
+            "a b",
+            "a\tb",
+            "a\nb",
+            "pets!",
+            "pets:name",
+            "é",
+        ] {
+            let err = validate_name(name).unwrap_err();
+            assert!(
+                matches!(err, DomainError::InvalidName { .. }),
+                "{name:?}: {err}"
+            );
+            assert!(
+                err.to_string()
+                    .contains("only ASCII letters, digits, '-' and '_'"),
+                "{name:?}: {err}"
+            );
         }
     }
 
