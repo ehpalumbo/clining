@@ -176,6 +176,48 @@ fn reserved_command_names_are_rejected_without_persisting() {
 }
 
 #[test]
+fn unsafe_install_names_are_rejected_without_persisting() {
+    let dir = temp_dir("unsafe-name");
+    let spec = dir.join("spec.json");
+    fs::write(&spec, common::fixture_spec()).unwrap();
+
+    const CHARSET: &str = "must contain only ASCII letters, digits, '-' and '_'";
+    for (name, expected) in [
+        ("a.b", CHARSET),
+        ("a b", CHARSET),
+        ("a\tb", CHARSET),
+        ("a\nb", CHARSET),
+        ("pets!", CHARSET),
+        ("é", CHARSET),
+        ("-pets", "must not start with '-'"),
+    ] {
+        // `--` lets a flag-like name reach validation instead of clap.
+        let out = run_cli(
+            &dir,
+            &["api", "install", "--", name, spec.to_str().unwrap()],
+            None,
+        );
+        assert!(!out.status.success(), "{name:?}");
+        assert_eq!(out.status.code(), Some(1), "{name:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let error_lines = stderr
+            .lines()
+            .filter(|line| line.starts_with("error:"))
+            .count();
+        assert_eq!(error_lines, 1, "{name:?}: {stderr}");
+        // The whole message must stay on one line, even for a newline in the
+        // rejected name (the name is escaped in the error).
+        assert_eq!(stderr.lines().count(), 1, "{name:?}: {stderr}");
+        assert!(stderr.contains(expected), "{name:?}: {stderr}");
+        assert!(out.stdout.is_empty(), "{name:?}: {:?}", out.stdout);
+        assert!(
+            !dir.join(format!("{name}.json")).exists(),
+            "{name:?}: nothing must be persisted"
+        );
+    }
+}
+
+#[test]
 fn config_group_is_reserved() {
     let dir = temp_dir("config-reserved");
 
@@ -229,7 +271,7 @@ fn config_never_loads_a_stored_model() {
 }
 
 #[test]
-fn api_group_help_lists_install_and_exits_zero() {
+fn api_group_help_lists_management_verbs_and_exits_zero() {
     let dir = temp_dir("api-group-help");
 
     let out = run_cli(&dir, &["api", "--help"], None);
@@ -242,7 +284,20 @@ fn api_group_help_lists_install_and_exits_zero() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("install"), "{stdout}");
+    assert!(stdout.contains("list"), "{stdout}");
     assert!(stdout.contains("Manage installed API models"), "{stdout}");
+}
+
+#[test]
+fn api_list_rejects_positional_arguments() {
+    let dir = temp_dir("api-list-positional");
+
+    let out = run_cli(&dir, &["api", "list", "extra"], None);
+    assert!(!out.status.success());
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("Usage"), "{stderr}");
+    assert!(out.stdout.is_empty(), "{:?}", out.stdout);
 }
 
 #[test]

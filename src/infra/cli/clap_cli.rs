@@ -1,6 +1,6 @@
 //! clap CLI: a single builder-API command tree — a static `api` management
-//! group (currently holding `install`) plus a per-API subcommand tree added
-//! once the installed model is loaded.
+//! group (currently holding `install` and `list`) plus a per-API subcommand
+//! tree added once the installed model is loaded.
 
 use std::collections::HashMap;
 use std::fs;
@@ -8,7 +8,7 @@ use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use clap::{Arg, ArgAction, Command};
+use clap::{Arg, ArgAction, ArgMatches, Command};
 
 use crate::application::api_invocation::ApiInvocationService;
 use crate::application::api_model::ApiModelService;
@@ -57,9 +57,9 @@ pub fn build_cli_command(model: Option<&ApiModel>) -> Command {
 
 /// Management verbs of the top-level `api` group. The single table feeds both
 /// the static clap tree (help) and the dispatch membership check, so help and
-/// routing cannot drift. Future management commands (`list`, `edit`, `remove`)
-/// become table entries.
-const MANAGEMENT_VERBS: &[&str] = &["install"];
+/// routing cannot drift. Future management commands (`edit`, `remove`) become
+/// table entries.
+const MANAGEMENT_VERBS: &[&str] = &["install", "list"];
 
 /// Returns whether `verb` is a management verb of the `api` group.
 fn management_verb(verb: Option<&str>) -> bool {
@@ -70,6 +70,7 @@ fn management_verb(verb: Option<&str>) -> bool {
 fn management_verb_command(verb: &str) -> Command {
     match verb {
         "install" => install_command(),
+        "list" => list_command(),
         _ => unreachable!("unknown management verb: {verb}"),
     }
 }
@@ -77,8 +78,9 @@ fn management_verb_command(verb: &str) -> Command {
 /// Builds the static `api` management group containing the verb table's
 /// subcommands.
 fn api_group() -> Command {
+    let verbs = MANAGEMENT_VERBS.join(", ");
     let mut group = Command::new("api")
-        .about("Manage installed API models")
+        .about(format!("Manage installed API models ({verbs})"))
         .disable_help_subcommand(true)
         .subcommand_required(true);
     for verb in MANAGEMENT_VERBS {
@@ -96,7 +98,9 @@ fn install_command() -> Command {
             Arg::new("name")
                 .value_name("name")
                 .required(true)
-                .help("Name under which to store the API model."),
+                .help(
+                    "Name under which to store the API model (ASCII letters, digits, '-' or '_'; no leading '-').",
+                ),
         )
         .arg(
             Arg::new("spec_source")
@@ -127,6 +131,13 @@ fn install_command() -> Command {
                     "Read Bearer token from file PATH (stored as reference only; relative paths are stored as absolute at install time).",
                 ),
         )
+}
+
+/// Builds the static `list` subcommand, which takes no arguments.
+fn list_command() -> Command {
+    Command::new("list")
+        .about("List installed APIs.")
+        .disable_help_subcommand(true)
 }
 
 /// Resolves a `--token-file` value to the path persisted in the model.
@@ -344,7 +355,7 @@ impl CliApp {
     pub fn run(&self) -> ExitCode {
         let args: Vec<String> = std::env::args().collect();
         match dispatch(&args) {
-            Route::Management(args) => self.run_install(&args),
+            Route::Management(args) => self.run_management(&args),
             Route::Invocation(args) => self.run_invoke(&args),
             Route::Static(args) => self.run_static(&args),
             Route::Reserved(name) => self.run_reserved(name),
@@ -360,9 +371,8 @@ impl CliApp {
         ExitCode::FAILURE
     }
 
-    /// Runs the `api install` subcommand, which parses the spec and persists
-    /// the model.
-    fn run_install(&self, args: &[String]) -> ExitCode {
+    /// Dispatches a management verb under the static `api` group.
+    fn run_management(&self, args: &[String]) -> ExitCode {
         let matches = match build_cli_command(None).try_get_matches_from(args) {
             Ok(matches) => matches,
             Err(err) => {
@@ -370,10 +380,23 @@ impl CliApp {
                 return ExitCode::from(err.exit_code() as u8);
             }
         };
-        let install = matches
+        let api = matches
             .subcommand_matches("api")
-            .and_then(|api| api.subcommand_matches("install"))
-            .expect("api install subcommand is required");
+            .expect("api management group is required");
+        match api.subcommand_name() {
+            Some("install") => self.run_install(
+                api.subcommand_matches("install")
+                    .expect("install subcommand is required"),
+            ),
+            Some("list") => self.run_list(),
+            Some(other) => unreachable!("unknown management verb: {other}"),
+            None => unreachable!("management verb is required"),
+        }
+    }
+
+    /// Runs the `api install` subcommand, which parses the spec and persists
+    /// the model.
+    fn run_install(&self, install: &ArgMatches) -> ExitCode {
         let name = install.get_one::<String>("name").expect("name is required");
         let spec_source = install
             .get_one::<String>("spec_source")
@@ -400,6 +423,23 @@ impl CliApp {
         };
         match self.install(name, spec_source, base_url, auth) {
             Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+
+    /// Runs the `api list` subcommand, printing installed names one per line.
+    fn run_list(&self) -> ExitCode {
+        match self.models.list_installed() {
+            Ok(names) => {
+                if write_stdout_lines(&names) {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                }
+            }
             Err(err) => {
                 eprintln!("error: {err}");
                 ExitCode::FAILURE
@@ -659,6 +699,29 @@ fn unknown_operation(command_name: &str, group: &ApiOperationGroup) -> DomainErr
             group.name,
             names.join(", ")
         ),
+    }
+}
+
+/// Writes one line per name to stdout. A closed downstream pipe is tolerated
+/// (standard CLI behavior); other write failures are reported and fail.
+fn write_stdout_lines(lines: &[String]) -> bool {
+    let mut out = std::io::stdout().lock();
+    for line in lines {
+        if let Err(err) = writeln!(out, "{line}") {
+            if err.kind() == std::io::ErrorKind::BrokenPipe {
+                return true;
+            }
+            eprintln!("error: failed to write list output: {err}");
+            return false;
+        }
+    }
+    match out.flush() {
+        Ok(()) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => true,
+        Err(err) => {
+            eprintln!("error: failed to write list output: {err}");
+            false
+        }
     }
 }
 
@@ -1070,13 +1133,13 @@ mod tests {
     }
 
     #[test]
-    fn static_help_lists_api_group_with_install_and_placeholder() {
+    fn static_help_lists_api_group_management_verbs_and_placeholder() {
         let mut cmd = build_cli_command(None);
         cmd.clone().debug_assert();
         let top_help = cmd.render_help().to_string();
         assert!(top_help.contains("api"), "{top_help}");
         assert!(
-            top_help.contains("Manage installed API models"),
+            top_help.contains("Manage installed API models (install, list)"),
             "{top_help}"
         );
         assert!(top_help.contains("<api>"), "{top_help}");
@@ -1088,11 +1151,21 @@ mod tests {
         let api_help = cmd
             .find_subcommand_mut("api")
             .expect("api group")
+            .render_help()
+            .to_string();
+        assert!(api_help.contains("install"), "{api_help}");
+        assert!(api_help.contains("Install an API"), "{api_help}");
+        assert!(api_help.contains("list"), "{api_help}");
+        assert!(api_help.contains("List installed APIs"), "{api_help}");
+
+        let install_help = cmd
+            .find_subcommand_mut("api")
+            .expect("api group")
             .find_subcommand_mut("install")
             .expect("install beneath api")
             .render_help()
             .to_string();
-        assert!(api_help.contains("Install an API"), "{api_help}");
+        assert!(install_help.contains("Install an API"), "{install_help}");
     }
 
     #[test]
@@ -1336,15 +1409,26 @@ mod tests {
     }
 
     #[test]
+    fn management_verb_table_accepts_install_and_list() {
+        assert!(management_verb(Some("install")));
+        assert!(management_verb(Some("list")));
+        assert!(!management_verb(Some("edit")));
+        assert!(!management_verb(None));
+    }
+
+    #[test]
     fn dispatch_routes_by_parse_tree() {
-        let args: Vec<String> = vec![
-            "clining".into(),
-            "api".into(),
-            "install".into(),
-            "pets".into(),
-            "spec.json".into(),
-        ];
-        assert!(matches!(dispatch(&args), Route::Management(_)));
+        for management in [
+            vec!["clining", "api", "install", "pets", "spec.json"],
+            vec!["clining", "api", "list"],
+            vec!["clining", "api", "list", "--help"],
+        ] {
+            let args: Vec<String> = management.iter().map(|s| String::from(*s)).collect();
+            assert!(
+                matches!(dispatch(&args), Route::Management(_)),
+                "{management:?}"
+            );
+        }
         for statics in [
             vec!["clining", "api", "--help"],
             vec!["clining", "api"],

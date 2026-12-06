@@ -1,7 +1,7 @@
 //! JSON file store adapter implementing the `ApiStore` port.
 
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 
 use crate::application::ports::ApiStore;
@@ -40,6 +40,39 @@ impl ApiStore for JsonFileStore {
             path: path.display().to_string(),
             reason: e.to_string(),
         })
+    }
+
+    fn list_names(&self) -> Result<Vec<String>, DomainError> {
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => {
+                return Err(DomainError::Io {
+                    message: format!(
+                        "failed to read store directory '{}': {err}",
+                        self.root.display()
+                    ),
+                });
+            }
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|err| DomainError::Io {
+                message: format!(
+                    "failed to read store directory '{}': {err}",
+                    self.root.display()
+                ),
+            })?;
+            let path = entry.path();
+            if !path.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            names.push(name.to_owned());
+        }
+        Ok(names)
     }
 
     fn save(&self, model: &ApiModel) -> Result<(), DomainError> {
@@ -246,5 +279,37 @@ mod tests {
         });
         store.save(&file_model).unwrap();
         assert_eq!(store.load_by_name("fileapi").unwrap().auth, file_model.auth);
+    }
+
+    #[test]
+    fn list_names_returns_model_stems_and_skips_other_entries() {
+        let root = temp_root("list");
+        let store = JsonFileStore::new(root.clone());
+        store.save(&sample_model("zebra")).unwrap();
+        store.save(&sample_model("alpha")).unwrap();
+        fs::write(root.join("notes.txt"), b"x").unwrap();
+        fs::create_dir(root.join("nested.json")).unwrap();
+
+        let mut names = store.list_names().unwrap();
+        names.sort();
+        assert_eq!(names, vec!["alpha", "zebra"]);
+    }
+
+    #[test]
+    fn list_names_missing_root_is_empty_and_creates_nothing() {
+        let root =
+            std::env::temp_dir().join(format!("clining-store-list-missing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let store = JsonFileStore::new(root.clone());
+        assert!(store.list_names().unwrap().is_empty());
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn list_names_does_not_parse_models() {
+        let root = temp_root("list-corrupt");
+        let store = JsonFileStore::new(root.clone());
+        fs::write(root.join("broken.json"), b"not json").unwrap();
+        assert_eq!(store.list_names().unwrap(), vec!["broken"]);
     }
 }

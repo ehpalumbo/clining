@@ -47,7 +47,15 @@ The tag and the `Cargo.toml` version must be identical; the workflow refuses to 
 clining api install <my-api-name> <path-or-uri-to-openapi-json-file> [--base-url <url>] [--token-env <VAR> | --token-file <path>]
 ```
 
-The spec source may be a local file path or an `http(s)://` URI. `--base-url` overrides the URL taken from `servers[0].url`. `--token-env` / `--token-file` (mutually exclusive) record where the Bearer token lives; only the reference is stored and the token is resolved at every invocation as `Authorization: Bearer <token>`. Relative `--token-file` paths are stored as absolute at install time. Re-installing an existing name overwrites the stored model (omitting both token flags clears auth).
+The API name may contain only ASCII letters, digits, `-`, and `_`, and may not start with `-`. The spec source may be a local file path or an `http(s)://` URI. `--base-url` overrides the URL taken from `servers[0].url`. `--token-env` / `--token-file` (mutually exclusive) record where the Bearer token lives; only the reference is stored and the token is resolved at every invocation as `Authorization: Bearer <token>`. Relative `--token-file` paths are stored as absolute at install time. Re-installing an existing name overwrites the stored model (omitting both token flags clears auth).
+
+### List installed APIs
+
+```bash
+clining api list
+```
+
+Prints the installed API names, one per line, sorted. Listing is read-only: it never creates the store directory, resolves a token, reads stdin, or sends a request. A missing store prints nothing and exits `0`. Names come from the stored `<name>.json` files without parsing them, so a corrupt model still appears and reports the invalid stored model error when invoked.
 
 ### Invoke endpoints as commands
 
@@ -124,6 +132,7 @@ Models are plain JSON files, one per API:
 
 - Root: `$CLINING_DIR` if set, otherwise `~/.clining/` (or `%USERPROFILE%\.clining` on Windows).
 - File: `<name>.json`.
+- List installed models with `clining api list`; names are sorted and derived from file names without parsing the models.
 - Writes are atomic (temp file + rename); a corrupt file surfaces as an "invalid stored model" error, never as not-found.
 
 ## Stream & Exit-Code Contract
@@ -132,6 +141,7 @@ Models are plain JSON files, one per API:
 | --- | --- | --- | --- |
 | 2xx | response body (byte-exact) | status line + headers | 0 |
 | non-2xx | response body (byte-exact) | status line + headers | 1 |
+| `clining api list` success (including empty) | installed names, one per line | — | 0 |
 | CLI/spec/model/network error | — | `error: <message>` | 1 |
 
 ## Documentation

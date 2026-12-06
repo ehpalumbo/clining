@@ -19,7 +19,9 @@ pub enum DomainError {
     #[error("invalid OpenAPI spec: {message}")]
     InvalidSpec { message: String },
 
-    #[error("invalid name '{name}': {reason}")]
+    // `escape_debug` keeps the one-line `error:` contract even when the
+    // rejected name contains control characters (e.g. a newline).
+    #[error("invalid name '{}': {reason}", name.escape_debug())]
     InvalidName { name: String, reason: String },
 
     #[error("parameter error: {message}")]
