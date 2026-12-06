@@ -275,6 +275,14 @@ impl HttpMethod {
 /// them (exact match), so dispatch on the first positional stays unambiguous.
 pub const RESERVED_COMMAND_NAMES: &[&str] = &["api", "config"];
 
+/// Returns the reserved command word matching `name` exactly, if any.
+pub fn reserved_command_name(name: &str) -> Option<&'static str> {
+    RESERVED_COMMAND_NAMES
+        .iter()
+        .copied()
+        .find(|reserved| *reserved == name)
+}
+
 /// Validates an install name: non-empty and safe to use as a file name.
 pub fn validate_name(name: &str) -> Result<(), DomainError> {
     if name.is_empty() {
@@ -295,7 +303,7 @@ pub fn validate_name(name: &str) -> Result<(), DomainError> {
             reason: "name must not be '.' or '..'".to_owned(),
         });
     }
-    if RESERVED_COMMAND_NAMES.contains(&name) {
+    if reserved_command_name(name).is_some() {
         let names = RESERVED_COMMAND_NAMES
             .iter()
             .map(|name| format!("'{name}'"))
@@ -343,6 +351,16 @@ mod tests {
                     .contains("must not be a reserved command name: 'api', 'config'"),
                 "{err}"
             );
+        }
+    }
+
+    #[test]
+    fn reserved_command_name_matches_exactly() {
+        for name in RESERVED_COMMAND_NAMES {
+            assert_eq!(reserved_command_name(name), Some(*name), "{name}");
+        }
+        for name in ["configs", "apix", "API", "Config", ""] {
+            assert_eq!(reserved_command_name(name), None, "{name}");
         }
     }
 
