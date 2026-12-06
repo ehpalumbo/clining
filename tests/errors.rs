@@ -229,7 +229,7 @@ fn config_never_loads_a_stored_model() {
 }
 
 #[test]
-fn api_group_help_lists_install_and_exits_zero() {
+fn api_group_help_lists_management_verbs_and_exits_zero() {
     let dir = temp_dir("api-group-help");
 
     let out = run_cli(&dir, &["api", "--help"], None);
@@ -242,7 +242,20 @@ fn api_group_help_lists_install_and_exits_zero() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("install"), "{stdout}");
+    assert!(stdout.contains("list"), "{stdout}");
     assert!(stdout.contains("Manage installed API models"), "{stdout}");
+}
+
+#[test]
+fn api_list_rejects_positional_arguments() {
+    let dir = temp_dir("api-list-positional");
+
+    let out = run_cli(&dir, &["api", "list", "extra"], None);
+    assert!(!out.status.success());
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("Usage"), "{stderr}");
+    assert!(out.stdout.is_empty(), "{:?}", out.stdout);
 }
 
 #[test]

@@ -90,8 +90,12 @@ pub fn run_cli_with_envs_in_cwd(
 }
 
 /// Installs the petstore fixture under `name`, optionally pointing at a base URL.
+/// The fixture spec is written under `<dir>/specs/` so the model root itself
+/// contains only `<name>.json` model files (as `api list` expects).
 pub fn install(dir: &Path, name: &str, base_url: Option<&str>) -> Output {
-    let spec = dir.join("spec.json");
+    let specs = dir.join("specs");
+    fs::create_dir_all(&specs).unwrap();
+    let spec = specs.join("spec.json");
     fs::write(&spec, fixture_spec()).unwrap();
     let mut args = vec!["api", "install", name, spec.to_str().unwrap()];
     let base = format!(
@@ -106,7 +110,9 @@ pub fn install(dir: &Path, name: &str, base_url: Option<&str>) -> Output {
 
 /// Installs the multipart upload fixture under `name`.
 pub fn install_multipart(dir: &Path, name: &str, base_url: &str) -> Output {
-    let spec = dir.join("multipart-spec.json");
+    let specs = dir.join("specs");
+    fs::create_dir_all(&specs).unwrap();
+    let spec = specs.join("multipart-spec.json");
     fs::write(&spec, multipart_fixture_spec()).unwrap();
     let base = format!("--base-url={base_url}");
     run_cli(

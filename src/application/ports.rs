@@ -7,6 +7,9 @@ use crate::domain::model::{ApiModel, HttpRequest, HttpResponse};
 pub trait ApiStore {
     fn load_by_name(&self, name: &str) -> Result<ApiModel, DomainError>;
     fn save(&self, model: &ApiModel) -> Result<(), DomainError>;
+    /// Names of stored models in an unspecified order. A missing store root is
+    /// an empty listing; implementations need not parse model contents.
+    fn list_names(&self) -> Result<Vec<String>, DomainError>;
 }
 
 /// Fetches raw spec bytes from a file path or URI.

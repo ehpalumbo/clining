@@ -60,6 +60,13 @@ impl ApiModelService {
     pub fn load(&self, name: &str) -> Result<ApiModel, DomainError> {
         self.store.load_by_name(name)
     }
+
+    /// Lists the names of installed API models, sorted lexicographically.
+    pub fn list_installed(&self) -> Result<Vec<String>, DomainError> {
+        let mut names = self.store.list_names()?;
+        names.sort();
+        Ok(names)
+    }
 }
 
 #[cfg(test)]
@@ -127,6 +134,15 @@ mod tests {
             self.saved.borrow_mut().push(model.clone());
             Ok(())
         }
+
+        fn list_names(&self) -> Result<Vec<String>, DomainError> {
+            Ok(self
+                .saved
+                .borrow()
+                .iter()
+                .map(|model| model.name.clone())
+                .collect())
+        }
     }
 
     fn loader(bytes: Vec<u8>) -> FakeLoader {
@@ -159,6 +175,17 @@ mod tests {
                 .ok_or_else(|| DomainError::Auth {
                     message: format!("failed to read token file '{path}': no such file"),
                 })
+        }
+    }
+
+    fn model(name: &str) -> ApiModel {
+        ApiModel {
+            name: name.to_owned(),
+            base_url: "https://example.com".to_owned(),
+            version: ModelVersion::V1,
+            schema_registry: std::collections::BTreeMap::new(),
+            auth: None,
+            operation_groups: vec![],
         }
     }
 
@@ -273,5 +300,18 @@ mod tests {
 
         let err = svc.load("nonexistent").unwrap_err();
         assert!(matches!(err, DomainError::NotFound { .. }));
+    }
+
+    #[test]
+    fn list_installed_returns_sorted_names() {
+        let saved = Rc::new(RefCell::new(vec![model("zebra"), model("alpha")]));
+        let store = FakeStore::new(Rc::clone(&saved));
+        let svc = ApiModelService::new(
+            loader(b"{}".to_vec()),
+            FakeParser,
+            store,
+            FakeTokens::empty(),
+        );
+        assert_eq!(svc.list_installed().unwrap(), vec!["alpha", "zebra"]);
     }
 }
