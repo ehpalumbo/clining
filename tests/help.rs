@@ -283,3 +283,123 @@ fn command_help_does_not_send_a_request() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("Request: POST /store/orders"), "{stdout}");
 }
+
+#[test]
+fn command_help_terminates_for_mutually_recursive_schemas() {
+    // Regression test for the Bamboo hang: densely mutually recursive
+    // response schemas (every component reaches every other, directly or
+    // through a list wrapper) used to unfold into one subtree per distinct
+    // path through the graph, so building the command tree never finished.
+    let dir = temp_dir("help-cyclic");
+    let specs = dir.join("specs");
+    std::fs::create_dir_all(&specs).unwrap();
+    let spec_path = specs.join("cyclic.json");
+    std::fs::write(
+        &spec_path,
+        r##"{
+            "openapi": "3.0.0",
+            "info": { "title": "Cyclic", "version": "1.0.0" },
+            "servers": [{ "url": "https://api.example.com/v1" }],
+            "paths": {
+                "/agents/{agentId}": {
+                    "get": {
+                        "operationId": "getAgentInformation",
+                        "parameters": [
+                            { "name": "agentId", "in": "path", "required": true, "schema": { "type": "integer" } }
+                        ],
+                        "responses": {
+                            "200": {
+                                "description": "Agent details",
+                                "content": {
+                                    "application/json": { "schema": { "$ref": "#/components/schemas/AgentInfo" } }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "components": {
+                "schemas": {
+                    "AgentInfo": {
+                        "type": "object",
+                        "properties": {
+                            "jobs": { "$ref": "#/components/schemas/JobList" },
+                            "moreJobs": { "$ref": "#/components/schemas/JobList" },
+                            "plan": { "$ref": "#/components/schemas/Plan" }
+                        }
+                    },
+                    "JobList": {
+                        "type": "object",
+                        "properties": {
+                            "all": { "type": "array", "items": { "$ref": "#/components/schemas/Job" } },
+                            "jobs": { "type": "array", "items": { "$ref": "#/components/schemas/Job" } },
+                            "plan": { "$ref": "#/components/schemas/Plan" }
+                        }
+                    },
+                    "Job": {
+                        "type": "object",
+                        "properties": {
+                            "name": { "type": "string" },
+                            "plan": { "$ref": "#/components/schemas/Plan" },
+                            "project": { "$ref": "#/components/schemas/Project" }
+                        }
+                    },
+                    "Plan": {
+                        "type": "object",
+                        "properties": {
+                            "job": { "$ref": "#/components/schemas/Job" },
+                            "master": { "$ref": "#/components/schemas/Plan" },
+                            "name": { "type": "string" },
+                            "project": { "$ref": "#/components/schemas/Project" }
+                        }
+                    },
+                    "Project": {
+                        "type": "object",
+                        "properties": {
+                            "info": { "$ref": "#/components/schemas/AgentInfo" },
+                            "jobs": { "type": "array", "items": { "$ref": "#/components/schemas/Job" } },
+                            "name": { "type": "string" },
+                            "plan": { "$ref": "#/components/schemas/Plan" }
+                        }
+                    }
+                }
+            }
+        }"##,
+    )
+    .unwrap();
+    let install_out = run_cli(
+        &dir,
+        &["api", "install", "cyclic", spec_path.to_str().unwrap()],
+        None,
+    );
+    assert!(
+        install_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&install_out.stderr)
+    );
+
+    let out = run_cli(
+        &dir,
+        &[
+            "cyclic",
+            "default",
+            "get-agent-information",
+            "--agent-id",
+            "1",
+            "--help",
+        ],
+        None,
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("AgentInfo (object) {"), "{stdout}");
+    assert_eq!(stdout.matches("Plan (object) {").count(), 1, "{stdout}");
+    assert!(stdout.contains("(see above)"), "{stdout}");
+    assert!(stdout.contains("(recursive)"), "{stdout}");
+    assert!(stdout.lines().count() < 200, "{stdout}");
+    assert!(!stdout.contains("$ref"), "{stdout}");
+}

@@ -6,6 +6,7 @@
 //! so they are built as plain text and kept independent of the CLI parser for
 //! direct unit testing.
 
+use std::collections::HashSet;
 use std::fmt::Write;
 
 use crate::domain::model::{
@@ -73,23 +74,50 @@ pub(crate) fn param_help_text(model: &ApiModel, param: &Param) -> String {
     text
 }
 
+/// Per-walkthrough state shared by the recursive schema renderers.
+///
+/// `ancestors` is the stack of refs currently being expanded: meeting one of
+/// those again is a true cycle and is marked `(recursive)` at that point.
+/// `expanded` remembers every ref whose children have already been rendered
+/// somewhere in the same walkthrough. Without it, a schema graph with
+/// mutually recursive or repeatedly referenced components (for example the
+/// Bamboo API's `RestPlan`/`Project`/`Plan` cycle) unfolds into one subtree
+/// per distinct path through the graph — combinatorially many lines, which
+/// hangs command construction even though each individual path terminates.
+/// Later occurrences instead render as a one-line reference to the expansion
+/// above, so each distinct component's fields are documented exactly once
+/// per walkthrough and total work is bounded by the reachable schemas.
+#[derive(Default)]
+struct SchemaWalkState {
+    ancestors: Vec<String>,
+    expanded: HashSet<String>,
+}
+
+impl SchemaWalkState {
+    fn new() -> Self {
+        Self::default()
+    }
+}
+
 /// Renders the children of a structured parameter schema at one indent level.
 /// Primitive parameters yield `None`, so their help stays a single line.
 fn param_walkthrough(model: &ApiModel, schema: &SchemaSpec) -> Option<String> {
-    let mut seen = Vec::new();
+    let mut state = SchemaWalkState::new();
     let mut nested = String::new();
     match schema {
-        SchemaSpec::Ref { ref_id } => match resolve_ref(model, ref_id, &seen) {
+        SchemaSpec::Ref { ref_id } => match resolve_ref(model, ref_id, &state.ancestors) {
             RefResolution::Target {
                 chain,
                 schema: target,
             } => {
-                seen.extend(chain);
-                render_schema_children(model, target, 1, &mut seen, &mut nested);
+                // The children rendered below are this ref's one expansion.
+                state.expanded.extend(chain.iter().cloned());
+                state.ancestors.extend(chain);
+                render_schema_children(model, target, 1, &mut state, &mut nested);
             }
             RefResolution::Recursive | RefResolution::Unresolved => {}
         },
-        _ => render_schema_children(model, schema, 1, &mut seen, &mut nested),
+        _ => render_schema_children(model, schema, 1, &mut state, &mut nested),
     }
     let nested = nested.trim_end_matches('\n');
     if nested.is_empty() {
@@ -151,7 +179,7 @@ fn render_request_body(model: &ApiModel, body: &BodySpec, text: &mut String) {
                 "",
                 2,
                 false,
-                &mut Vec::new(),
+                &mut SchemaWalkState::new(),
                 &mut schema_text,
             );
             if multipart && body.parts.is_none() {
@@ -264,7 +292,15 @@ fn render_response(model: &ApiModel, response: &ResponseSpec, text: &mut String)
     }
     match &response.schema {
         // See render_request_body: avoid implying a "body" wrapper key.
-        Some(schema) => render_schema_entry(model, schema, "", 2, false, &mut Vec::new(), text),
+        Some(schema) => render_schema_entry(
+            model,
+            schema,
+            "",
+            2,
+            false,
+            &mut SchemaWalkState::new(),
+            text,
+        ),
         None if response.content_type.is_none() => {}
         None => {
             let _ = writeln!(text, "    schema not documented");
@@ -314,18 +350,23 @@ fn resolve_ref<'a>(model: &'a ApiModel, ref_id: &str, seen: &[String]) -> RefRes
 /// Nested structures use JSON-like delimiters (braces for objects/composites,
 /// brackets for arrays), so the outline stays unambiguous even when
 /// descriptions contain punctuation.
+///
+/// A `$ref` whose target has children is expanded only on its first
+/// occurrence in a walkthrough; later occurrences are one-line references
+/// marked `(see above)`. A ref that is an ancestor of itself is instead
+/// marked `(recursive)` at the cycle point.
 fn render_schema_entry(
     model: &ApiModel,
     schema: &SchemaSpec,
     label: &str,
     depth: usize,
     required: bool,
-    seen: &mut Vec<String>,
+    state: &mut SchemaWalkState,
     text: &mut String,
 ) {
     let indent = "  ".repeat(depth);
     match schema {
-        SchemaSpec::Ref { ref_id } => match resolve_ref(model, ref_id, seen) {
+        SchemaSpec::Ref { ref_id } => match resolve_ref(model, ref_id, &state.ancestors) {
             RefResolution::Recursive => {
                 let item = format!("{ref_id} (recursive)");
                 let _ = writeln!(text, "{indent}{}", schema_head_line(label, &item, required));
@@ -339,21 +380,26 @@ fn render_schema_entry(
                 schema: target,
             } => {
                 let type_label = ref_type_label(label, ref_id, &chain, target);
-                let mut line = schema_line(label, &type_label, required, meta_from_schema(target));
-                let mut nested_seen = seen.clone();
+                let mut nested_seen = state.ancestors.clone();
                 nested_seen.extend(chain.iter().cloned());
                 let opens = schema_has_children(model, target, &nested_seen);
+                let already_expanded = opens && chain.iter().any(|id| state.expanded.contains(id));
+                let mut line = schema_line(label, &type_label, required, meta_from_schema(target));
+                if already_expanded {
+                    line.push_str(" (see above)");
+                }
                 let (open, close) = delimiters(target);
-                if opens {
+                if opens && !already_expanded {
                     line.push(' ');
                     line.push_str(open);
                 }
                 let _ = writeln!(text, "{indent}{line}");
-                if opens {
-                    let base = seen.len();
-                    seen.extend(chain.iter().cloned());
-                    render_schema_children(model, target, depth + 1, seen, text);
-                    seen.truncate(base);
+                if opens && !already_expanded {
+                    state.expanded.extend(chain.iter().cloned());
+                    let base = state.ancestors.len();
+                    state.ancestors.extend(chain.iter().cloned());
+                    render_schema_children(model, target, depth + 1, state, text);
+                    state.ancestors.truncate(base);
                     let _ = writeln!(text, "{indent}{close}");
                 }
             }
@@ -365,7 +411,7 @@ fn render_schema_entry(
                 required,
                 meta_from_schema(schema),
             );
-            let opens = schema_has_children(model, schema, seen);
+            let opens = schema_has_children(model, schema, &state.ancestors);
             let (open, close) = delimiters(schema);
             if opens {
                 line.push(' ');
@@ -373,7 +419,7 @@ fn render_schema_entry(
             }
             let _ = writeln!(text, "{indent}{line}");
             if opens {
-                render_schema_children(model, schema, depth + 1, seen, text);
+                render_schema_children(model, schema, depth + 1, state, text);
                 let _ = writeln!(text, "{indent}{close}");
             }
         }
@@ -413,7 +459,7 @@ fn render_schema_children(
     model: &ApiModel,
     schema: &SchemaSpec,
     depth: usize,
-    seen: &mut Vec<String>,
+    state: &mut SchemaWalkState,
     text: &mut String,
 ) {
     match schema {
@@ -429,7 +475,7 @@ fn render_schema_children(
                     name,
                     depth,
                     required.iter().any(|r| r == name),
-                    seen,
+                    state,
                     text,
                 );
             }
@@ -438,7 +484,7 @@ fn render_schema_children(
             if let Some(items) = items.as_deref()
                 && needs_item_line(items)
             {
-                render_schema_entry(model, items, "", depth, false, seen, text);
+                render_schema_entry(model, items, "", depth, false, state, text);
             }
         }
         SchemaSpec::Composite {
@@ -457,16 +503,16 @@ fn render_schema_children(
                     &format!("{branch_label} {}", index + 1),
                     depth,
                     false,
-                    seen,
+                    state,
                     text,
                 );
             }
-            render_composite_siblings(model, extra_json.as_deref(), depth, seen, text);
+            render_composite_siblings(model, extra_json.as_deref(), depth, state, text);
         }
         // Defensive: callers normally resolve refs before rendering children,
         // but following refs here keeps alias components rendering correctly.
         SchemaSpec::Ref { .. } => {
-            render_schema_entry(model, schema, "", depth, false, seen, text);
+            render_schema_entry(model, schema, "", depth, false, state, text);
         }
         _ => {}
     }
@@ -482,7 +528,7 @@ fn render_composite_siblings(
     model: &ApiModel,
     extra_json: Option<&str>,
     depth: usize,
-    seen: &mut Vec<String>,
+    state: &mut SchemaWalkState,
     text: &mut String,
 ) {
     let Some(raw) = extra_json else {
@@ -506,7 +552,7 @@ fn render_composite_siblings(
             name,
             depth,
             required.iter().any(|r| r == name),
-            seen,
+            state,
             text,
         );
     }
@@ -1041,6 +1087,165 @@ mod tests {
         assert!(help.contains("Node (object) {"), "{help}");
         assert!(help.contains("next: Node (recursive) (required)"), "{help}");
         assert!(!help.contains("$ref"), "{help}");
+    }
+
+    #[test]
+    fn expands_each_ref_once_in_mutually_recursive_graph() {
+        // Regression test for the Bamboo `get-agent-information` hang: a
+        // dense cycle (A -> B -> C -> A/B, plus a repeated sibling ref)
+        // must not unfold into one subtree per distinct path. Ancestor
+        // refs stay `(recursive)`; other repeats point at the expansion
+        // above instead of re-rendering the same fields.
+        let reference = |ref_id: &str| SchemaSpec::Ref {
+            ref_id: ref_id.to_owned(),
+        };
+        let registry = BTreeMap::from([
+            (
+                "A".to_owned(),
+                object(
+                    BTreeMap::from([
+                        ("b1".to_owned(), reference("B")),
+                        ("b2".to_owned(), reference("B")),
+                        ("name".to_owned(), primitive(r#"{"type":"string"}"#)),
+                    ]),
+                    None,
+                ),
+            ),
+            (
+                "B".to_owned(),
+                object(
+                    BTreeMap::from([
+                        ("a".to_owned(), reference("A")),
+                        ("c".to_owned(), reference("C")),
+                    ]),
+                    None,
+                ),
+            ),
+            (
+                "C".to_owned(),
+                object(
+                    BTreeMap::from([
+                        ("a".to_owned(), reference("A")),
+                        ("b".to_owned(), reference("B")),
+                        ("value".to_owned(), primitive(r#"{"type":"integer"}"#)),
+                    ]),
+                    None,
+                ),
+            ),
+        ]);
+        let model = model_with_registry(registry);
+        let body = BodySpec {
+            required: true,
+            content_type: "application/json".to_owned(),
+            description: None,
+            schema: Some(reference("A")),
+            parts: None,
+        };
+        let help = command_after_help(&model, &operation(vec![], vec![], Some(body), vec![]));
+
+        assert_eq!(help.matches("A (object) {").count(), 1, "{help}");
+        assert_eq!(help.matches("B (object) {").count(), 1, "{help}");
+        assert_eq!(help.matches("C (object) {").count(), 1, "{help}");
+        assert_eq!(help.matches("value:").count(), 1, "{help}");
+        assert!(help.contains("b2: B (object) (see above)"), "{help}");
+        assert!(help.contains("a: A (recursive)"), "{help}");
+        assert!(help.contains("b: B (recursive)"), "{help}");
+        assert!(help.lines().count() < 30, "{help}");
+    }
+
+    #[test]
+    fn repeated_sibling_ref_expands_once_without_recursive_marker() {
+        let reference = |ref_id: &str| SchemaSpec::Ref {
+            ref_id: ref_id.to_owned(),
+        };
+        let registry = BTreeMap::from([
+            (
+                "Address".to_owned(),
+                object(
+                    BTreeMap::from([(
+                        "street".to_owned(),
+                        primitive(r#"{"type":"string","description":"Street"}"#),
+                    )]),
+                    None,
+                ),
+            ),
+            (
+                "Shipment".to_owned(),
+                object(
+                    BTreeMap::from([
+                        ("billing".to_owned(), reference("Address")),
+                        ("shipping".to_owned(), reference("Address")),
+                    ]),
+                    None,
+                ),
+            ),
+        ]);
+        let model = model_with_registry(registry);
+        // Two responses referencing the same schema each expand it once:
+        // the expanded set is per walkthrough, not per operation.
+        let responses = vec![
+            ResponseSpec {
+                status_code: "200".to_owned(),
+                description: None,
+                content_type: Some("application/json".to_owned()),
+                schema: Some(reference("Shipment")),
+            },
+            ResponseSpec {
+                status_code: "404".to_owned(),
+                description: None,
+                content_type: Some("application/json".to_owned()),
+                schema: Some(reference("Shipment")),
+            },
+        ];
+        let help = command_after_help(&model, &operation(vec![], vec![], None, responses));
+
+        assert_eq!(help.matches("street:").count(), 2, "{help}");
+        assert!(help.contains("billing: Address (object) {"), "{help}");
+        assert!(
+            help.contains("shipping: Address (object) (see above)"),
+            "{help}"
+        );
+        assert!(!help.contains("(recursive)"), "{help}");
+    }
+
+    #[test]
+    fn diamond_ref_chains_do_not_expand_exponentially() {
+        // Each level references the previous level twice (`a` and `b`), so
+        // unfolding per occurrence would double the output at every level.
+        let reference = |ref_id: String| SchemaSpec::Ref { ref_id };
+        let mut registry = BTreeMap::new();
+        registry.insert(
+            "L0".to_owned(),
+            object(
+                BTreeMap::from([("leaf".to_owned(), primitive(r#"{"type":"string"}"#))]),
+                None,
+            ),
+        );
+        for level in 1..=16 {
+            registry.insert(
+                format!("L{level}"),
+                object(
+                    BTreeMap::from([
+                        ("a".to_owned(), reference(format!("L{}", level - 1))),
+                        ("b".to_owned(), reference(format!("L{}", level - 1))),
+                    ]),
+                    None,
+                ),
+            );
+        }
+        let model = model_with_registry(registry);
+        let body = BodySpec {
+            required: true,
+            content_type: "application/json".to_owned(),
+            description: None,
+            schema: Some(reference("L16".to_owned())),
+            parts: None,
+        };
+        let help = command_after_help(&model, &operation(vec![], vec![], Some(body), vec![]));
+
+        assert_eq!(help.matches("leaf:").count(), 1, "{help}");
+        assert_eq!(help.matches("L0 (object) {").count(), 1, "{help}");
+        assert_eq!(help.matches("(see above)").count(), 16, "{help}");
     }
 
     #[test]
