@@ -1,6 +1,6 @@
 CARGO ?= cargo
-PREFIX ?= ~/.local
-BINDIR = $(DESTDIR)$(PREFIX)/bin
+PREFIX ?= $(HOME)/.local
+BINDIR = $(PREFIX)/bin
 VERSION ?= $(shell $(CARGO) metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "clining") | .version')
 TARGET_TRIPLE ?= $(shell rustc -vV | sed -n 's/^host: //p')
 DIST_DIR = dist
